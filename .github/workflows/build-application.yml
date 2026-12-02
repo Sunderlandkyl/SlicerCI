@@ -228,6 +228,10 @@ jobs:
       # The number of desktop platforms, and whether web is among the platforms.
       desktop-count: ${{ steps.key.outputs.desktop-count }}
       web: ${{ steps.key.outputs.web }}
+      # The key of the web prerequisites, and whether they are built already
+      # (build-web.yml is given both).
+      web-key: ${{ steps.key.outputs.web-key }}
+      web-cached: ${{ steps.key.outputs.web-cached }}
     steps:
       - name: Check out the sources
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
@@ -243,11 +247,22 @@ jobs:
           path: .slicer-ci
           sparse-checkout: .github
 
+      # What the key of the web prerequisites is computed from.
+      - name: Check out SlicerWeb
+        if: contains(inputs.platforms, 'web')
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          repository: ${{ inputs.slicerweb-repository }}
+          ref: ${{ inputs.slicerweb-ref }}
+          path: .slicerweb
+
       - name: Compute keys
         id: key
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          SLICERWEB_DIR: ${{ github.workspace }}/.slicerweb
+          SLICERWEB_REPOSITORY: ${{ inputs.slicerweb-repository }}
           FORCE: ${{ inputs.rebuild-prerequisites }}
           PLATFORMS: ${{ inputs.platforms }}
           QT_VERSION: ${{ inputs.qt-version }}
@@ -278,7 +293,8 @@ jobs:
               macos)   runner="macos-15-intel" ;;
               macos-arm64) runner="macos-15"; qt="$QT_VERSION_MACOS_ARM64" ;;
               windows) runner="windows-2022" ;;
-              # Built by build-web.yml, which has prerequisites of its own.
+              # Built by build-web.yml, which has prerequisites of its own:
+              # their key is computed after the loop.
               web) web=true; continue ;;
               *) echo "::warning::unknown platform '$platform'"; continue ;;
             esac
@@ -297,6 +313,21 @@ jobs:
               '. + [{platform: $p, runner: $r, qt: $q, key: $k, cached: $c}]')"
             echo "| $platform | \`$key\` | $cached |" >> "$GITHUB_STEP_SUMMARY"
           done
+          # The web prerequisites are described by SlicerWeb, not by Slicer.
+          web_key=""; web_cached=false
+          if [ "$web" = "true" ]; then
+            web_key="slicer-deps-web-$(bash .slicer-ci/.github/scripts/slicerweb-ci.sh deps-key)"
+            if [ "$FORCE" != "true" ] && grep -qxF "$web_key.parts" <<< "$assets"; then
+              web_cached=true
+            fi
+            echo "| web | \`$web_key\` | $web_cached |" >> "$GITHUB_STEP_SUMMARY"
+            {
+              echo ""
+              echo "web: SlicerWeb \`$(git -C "$SLICERWEB_DIR" rev-parse --short HEAD)\` of $SLICERWEB_REPOSITORY"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "web-key=$web_key" >> "$GITHUB_OUTPUT"
+          echo "web-cached=$web_cached" >> "$GITHUB_OUTPUT"
           desktop="$(echo "$entries" | jq 'length')"
           [ "$desktop" -gt 0 ] || [ "$web" = "true" ] || { echo "::error::no known platform in '$PLATFORMS'"; exit 1; }
           echo "desktop-count=$desktop" >> "$GITHUB_OUTPUT"
@@ -335,45 +366,20 @@ jobs:
       prerequisites-release: ${{ inputs.prerequisites-release }}
       prerequisites-release-title: ${{ inputs.prerequisites-release-title }}
 
-  # Single place stating whether the prerequisites of every platform are
-  # available: either they were already built, or the stages produced them.
-  # The stages are skipped both when there is nothing to build and when an
-  # earlier stage failed, so their result alone cannot be relied upon.
-  deps:
-    name: Prerequisites ready
-    needs: [deps-key, prerequisites]
-    if: always() && needs.deps-key.result == 'success'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Check
-        shell: bash
-        env:
-          TODO: ${{ needs.deps-key.outputs.todo-count }}
-          RESULT: ${{ needs.prerequisites.result }}
-        run: |
-          set -euo pipefail
-          todo="$TODO"
-          echo "Platforms needing a build of the prerequisites: $todo"
-          echo "Result of the prerequisites build: $RESULT"
-          if [ "$todo" -eq 0 ]; then
-            echo "All prerequisites were already available."
-            exit 0
-          fi
-          if [ "$RESULT" != "success" ]; then
-            echo "::error::Building the prerequisites did not succeed ($RESULT)."
-            exit 1
-          fi
-
   #-----------------------------------------------------------------------------
   # Build the application itself, package it and run the tests.
   #-----------------------------------------------------------------------------
   application:
     name: ${{ inputs.name }} (${{ matrix.platform }})
-    needs: [deps-key, deps]
-    # The prerequisites are skipped when they are already available, and
-    # GitHub carries that skip down the whole graph, past the gate job that ran
-    # and succeeded. Stating a condition here is what stops it.
-    if: ${{ !cancelled() && needs.deps.result == 'success' && needs.deps-key.outputs.desktop-count != '0' }}
+    needs: [deps-key, prerequisites]
+    # The prerequisites are either there already, and their job is skipped, or
+    # built by it. GitHub carries a skip down the graph, so a job that follows
+    # a skipped one has to state its own condition: this one runs when the keys
+    # were computed and the prerequisites did not fail.
+    if: >-
+      ${{ !cancelled() && needs.deps-key.result == 'success'
+          && needs.deps-key.outputs.desktop-count != '0'
+          && (needs.prerequisites.result == 'success' || needs.prerequisites.result == 'skipped') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 350
     permissions:
@@ -707,6 +713,8 @@ jobs:
       attestations: write
     with:
       name: ${{ inputs.name }}
+      key: ${{ needs.deps-key.outputs.web-key }}
+      cached: ${{ needs.deps-key.outputs.web-cached == 'true' }}
       slicerweb-repository: ${{ inputs.slicerweb-repository }}
       slicerweb-ref: ${{ inputs.slicerweb-ref }}
       slicer-from-checkout: ${{ inputs.web-slicer-from-checkout }}

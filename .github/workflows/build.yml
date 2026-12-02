@@ -25,17 +25,29 @@ on:
     branches:
       - "main"
       - "ci/**"
-    paths-ignore:
-      - "docs/**"
-      - "**.md"
-      - ".github/extension-webhook/**"
+    # What the build of Slicer is made of. The extension workflows, the
+    # webhook and the documentation start nothing.
+    paths:
+      - ".github/workflows/build*.yml"
+      - ".github/actions/slicer-env/**"
+      - ".github/actions/slicer-build-stage/**"
+      - ".github/scripts/slicer-ci.sh"
+      - ".github/scripts/slicerweb-ci.sh"
+      - ".github/scripts/publish-release.sh"
+      - ".github/scripts/test-summary.py"
   pull_request:
     branches:
       - "*"
-    paths-ignore:
-      - "docs/**"
-      - "**.md"
-      - ".github/extension-webhook/**"
+    # What the build of Slicer is made of. The extension workflows, the
+    # webhook and the documentation start nothing.
+    paths:
+      - ".github/workflows/build*.yml"
+      - ".github/actions/slicer-env/**"
+      - ".github/actions/slicer-build-stage/**"
+      - ".github/scripts/slicer-ci.sh"
+      - ".github/scripts/slicerweb-ci.sh"
+      - ".github/scripts/publish-release.sh"
+      - ".github/scripts/test-summary.py"
   schedule:
     # Nightly, after the preview branch has been updated. GitHub starts
     # scheduled runs late, by hours at times, so the nightly is started on time
@@ -73,8 +85,15 @@ on:
         type: boolean
         default: false
 
+# One nightly at a time, however it was started (the schedule, or the relay
+# with the nightly input): the one that waited finds the nightly built, and
+# stops. One build of a branch or of a pull request at a time, the newer
+# replacing the older for a pull request. A manual run waits for nothing.
 concurrency:
-  group: build-${{ github.workflow }}-${{ github.ref }}
+  group: >-
+    build-${{ (github.event_name == 'schedule' || github.event.inputs.nightly == 'true') && 'nightly'
+              || (github.event_name == 'workflow_dispatch' && github.run_id)
+              || format('{0}-{1}', github.event_name, github.ref) }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -94,9 +113,6 @@ jobs:
       platforms: ${{ steps.matrix.outputs.platforms }}
       run-tests: ${{ steps.matrix.outputs.run-tests }}
       publish: ${{ steps.matrix.outputs.publish }}
-      # Whether a desktop platform, and the web runtime, are among the platforms.
-      desktop: ${{ steps.matrix.outputs.desktop }}
-      web: ${{ steps.matrix.outputs.web }}
       force-deps: ${{ steps.matrix.outputs.force-deps }}
       skip: ${{ steps.uptodate.outputs.skip }}
     steps:
@@ -164,15 +180,9 @@ jobs:
             || { [ "$EVENT" = "push" ] && [ "${SLICER_CI_PUBLISH:-}" = "true" ]; }; then
             publish="true"
           fi
-          # A run building the web runtime alone publishes that alone: the
-          # desktop assets, the notes of the release and the extension builds
-          # are left as they are.
-          desktop=false; web=false
-          if grep -qE '(^|,) *(linux|macos|macos-arm64|windows) *(,|$)' <<< "$PLATFORMS"; then desktop=true; fi
-          if grep -qE '(^|,) *web *(,|$)' <<< "$PLATFORMS"; then web=true; fi
+          # Each platform publishes what is its own: a run building the web
+          # runtime alone leaves the desktop assets as they are.
           echo "publish=$publish" >> "$GITHUB_OUTPUT"
-          echo "desktop=$desktop" >> "$GITHUB_OUTPUT"
-          echo "web=$web" >> "$GITHUB_OUTPUT"
           echo "force-deps=${{ github.event.inputs.rebuild-prerequisites || 'false' }}" >> "$GITHUB_OUTPUT"
 
       # The scheduled run exists to keep the nightly release in step with

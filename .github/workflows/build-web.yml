@@ -11,8 +11,9 @@ name: Build Slicer for the web
 #
 #   1. The prerequisites, VTK, ITK and the small libraries Slicer needs, built
 #      for WebAssembly in two jobs, and stored on the prerequisites release
-#      under a key computed from what describes them in SlicerWeb. Every later
-#      run whose key is unchanged restores them instead.
+#      under a key computed from what describes them in SlicerWeb (by
+#      build-application.yml, which gives it here). Every later run whose key
+#      is unchanged restores them instead.
 #   2. Slicer itself, its wheels, and SlicerWeb's smoke test of them.
 #
 # As for the desktop platforms, the extensions are not built here: each
@@ -36,6 +37,16 @@ on:
         description: "Name shown for the job that builds the runtime"
         type: string
         default: "Application"
+      key:
+        description: >-
+          Key of the web prerequisites (slicer-deps-web-<hash>), computed by
+          build-application.yml with the keys of the other platforms
+        type: string
+        required: true
+      cached:
+        description: "Whether the release holds the prerequisites of that key already"
+        type: boolean
+        required: true
       slicerweb-repository:
         type: string
         default: "lassoan/SlicerWeb"
@@ -121,54 +132,9 @@ env:
   SLICER_CI: ${{ github.workspace }}/.slicer-ci/.github/scripts/slicer-ci.sh
 
 jobs:
-  key:
-    name: Web prerequisites key
-    runs-on: ubuntu-latest
-    outputs:
-      key: ${{ steps.key.outputs.key }}
-      cached: ${{ steps.key.outputs.cached }}
-    steps:
-      - name: Check out SlicerWeb
-        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
-        with:
-          repository: ${{ inputs.slicerweb-repository }}
-          ref: ${{ inputs.slicerweb-ref }}
-          path: slicerweb
-      - name: Check out the Slicer CI scripts
-        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
-        with:
-          repository: ${{ inputs.ci-repository }}
-          ref: ${{ inputs.ci-ref }}
-          path: .slicer-ci
-          sparse-checkout: .github
-      - name: Compute the key
-        id: key
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          FORCE: ${{ inputs.rebuild-prerequisites }}
-          TAG: ${{ inputs.prerequisites-release }}
-        run: |
-          set -euo pipefail
-          key="slicer-deps-web-$(bash "$SLICERWEB_CI" deps-key)"
-          assets="$(gh release view "$TAG" -R "$PREREQUISITES_REPOSITORY" --json assets \
-                      --jq '.assets[].name' 2>/dev/null || true)"
-          cached=false
-          if [ "$FORCE" != "true" ] && grep -qxF "$key.parts" <<< "$assets"; then
-            cached=true
-          fi
-          echo "key=$key" >> "$GITHUB_OUTPUT"
-          echo "cached=$cached" >> "$GITHUB_OUTPUT"
-          {
-            echo "### Web prerequisites"
-            echo ""
-            echo "SlicerWeb \`$(git -C slicerweb rev-parse --short HEAD)\` of ${{ inputs.slicerweb-repository }}: key \`$key\`, already built: $cached"
-          } >> "$GITHUB_STEP_SUMMARY"
-
   deps-1:
     name: "Web prerequisites 1/2: VTK"
-    needs: key
-    if: needs.key.outputs.cached != 'true'
+    if: ${{ !inputs.cached }}
     runs-on: ubuntu-latest
     timeout-minutes: 350
     steps:
@@ -212,7 +178,7 @@ jobs:
 
   deps-2:
     name: "Web prerequisites 2/2: ITK and the rest"
-    needs: [key, deps-1]
+    needs: deps-1
     runs-on: ubuntu-latest
     timeout-minutes: 350
     permissions:
@@ -253,7 +219,7 @@ jobs:
           # The workspace is no checkout (each repository is in a folder of
           # it), so gh cannot tell the repository by itself.
           GH_REPO: ${{ inputs.prerequisites-repository || github.repository }}
-          KEY: ${{ needs.key.outputs.key }}
+          KEY: ${{ inputs.key }}
           TAG: ${{ inputs.prerequisites-release }}
           TITLE: ${{ inputs.prerequisites-release-title }}
         run: |
@@ -298,27 +264,13 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
-  # The prerequisites jobs are skipped when the prerequisites already exist,
-  # and GitHub carries that skip down the graph: the runtime job states its own
-  # condition from this one.
-  ready:
-    name: Web prerequisites ready
-    needs: [key, deps-2]
-    if: always() && needs.key.result == 'success'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Check
-        env:
-          CACHED: ${{ needs.key.outputs.cached }}
-          RESULT: ${{ needs.deps-2.result }}
-        run: |
-          echo "Already built: $CACHED; result of the build: $RESULT"
-          [ "$CACHED" = "true" ] || [ "$RESULT" = "success" ] || { echo "::error::Building the web prerequisites did not succeed ($RESULT)."; exit 1; }
-
   runtime:
     name: ${{ inputs.name }} (web)
-    needs: [key, ready]
-    if: ${{ !cancelled() && needs.ready.result == 'success' }}
+    needs: deps-2
+    # The prerequisites jobs are skipped when the prerequisites already exist,
+    # and GitHub carries that skip down the graph: this job states its own
+    # condition, and runs when they were there or have just been built.
+    if: ${{ !cancelled() && (inputs.cached || needs.deps-2.result == 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 350
     permissions:
@@ -357,7 +309,7 @@ jobs:
       - name: Download the prerequisites
         env:
           GH_TOKEN: ${{ github.token }}
-          KEY: ${{ needs.key.outputs.key }}
+          KEY: ${{ inputs.key }}
           TAG: ${{ inputs.prerequisites-release }}
         run: |
           set -euo pipefail
@@ -432,7 +384,7 @@ jobs:
         env:
           FROM_CHECKOUT: ${{ inputs.slicer-from-checkout }}
           SLICERWEB_REPOSITORY: ${{ inputs.slicerweb-repository }}
-          KEY: ${{ needs.key.outputs.key }}
+          KEY: ${{ inputs.key }}
         run: |
           set -euo pipefail
           tree="$SLICERWEB_ROOT/out/tree"
