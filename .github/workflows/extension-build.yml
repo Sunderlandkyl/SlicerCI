@@ -276,6 +276,15 @@ jobs:
             if grep -qx slicerweb-manifest.json <<< "$assets"; then PLATFORMS="$PLATFORMS,web"; fi
             PLATFORMS="${PLATFORMS#,}"
             echo "Platforms of the '$RELEASE_TAG' release of $SLICER_REPOSITORY: ${PLATFORMS:-none}"
+            # A release that holds no build yet (the prerequisites are stored
+            # on it before the first nightly is) is as good as no release.
+            if [ -z "$PLATFORMS" ]; then
+              echo "::notice::The '$RELEASE_TAG' release of $SLICER_REPOSITORY holds no Slicer build yet; nothing to build against."
+              echo "found=false" >> "$GITHUB_OUTPUT"
+              echo "web=false" >> "$GITHUB_OUTPUT"
+              echo 'matrix={"include":[]}' >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
           fi
           entries="" web=false
           for p in ${PLATFORMS//,/ }; do
