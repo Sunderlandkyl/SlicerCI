@@ -45,7 +45,7 @@ starting itself), APP_ID and APP_PRIVATE_KEY (the app: starting the builds),
 GITHUB_REPOSITORY, RELEASE_TAG, NIGHTLY_WORKFLOW, NIGHTLY_WEB_WORKFLOW,
 REFS (JSON {repository: branch}, to build from another branch than the default
 one), RETRY (true: start again what failed for the same inputs), START_SITES,
-FORCE_SITES, DEADLINE_MINUTES, SELF_WORKFLOW and SELF_REF.
+FORCE_SITES, DEADLINE_MINUTES, STALE_HOURS, SELF_WORKFLOW and SELF_REF.
 """
 import base64
 import datetime
@@ -87,6 +87,10 @@ LOOK_SECONDS = float(env("LOOK_SECONDS", "90"))
 # How many times the build of an extension is started for the same Slicer,
 # commit and dependencies, when it fails.
 MAX_TRIES = 2
+# How long a build not started here is waited for. One that has not ended by
+# then is not going to (a run GitHub left in its queue, without ever making
+# its jobs, stays "queued" for weeks): it holds nothing back any more.
+STALE_HOURS = float(env("STALE_HOURS", "12"))
 REFS = json.loads(env("REFS") or "{}")
 # Where the reviewed extensions are described: the Slicer ExtensionsIndex, one
 # <Name>.json each, which names the repository of the extension (scm_url) and
@@ -455,17 +459,33 @@ class State:
 
 # --------------------------------------------------------------------- runs
 
+STALE = set()   # the runs said to be stale, each said once
+
+
 def runs_in_progress(extension, token):
     """The builds of the branch that have not ended, whatever their state: queued, waiting for
-    a runner or an approval, pending behind another, or running."""
+    a runner or an approval, pending behind another, or running. Not the ones that have been
+    so for longer than a build can last."""
     status, body = request(f"{API}/repos/{extension.repository}/actions/workflows/{WORKFLOW}/runs"
                            f"?branch={extension.ref}&per_page=50", token)
     if status != 200:
         return []
     # Those that publish: the ones started here or by hand, and the one of a
     # commit to the branch, which the extension starts itself.
-    return [r for r in body["workflow_runs"]
-            if r["status"] != "completed" and r["event"] in ("workflow_dispatch", "push")]
+    going = []
+    for run in body["workflow_runs"]:
+        if run["status"] == "completed" or run["event"] not in ("workflow_dispatch", "push"):
+            continue
+        since = datetime.datetime.fromisoformat((run.get("run_started_at") or run["created_at"]).replace("Z", "+00:00"))
+        hours = (datetime.datetime.now(datetime.timezone.utc) - since).total_seconds() / 3600
+        if hours > STALE_HOURS:
+            if run["id"] not in STALE:
+                STALE.add(run["id"])
+                log(f"::warning::{extension.name}: not waiting for {run['html_url']}, "
+                    f"{run['status']} for {hours:.0f} hours; cancel it")
+            continue
+        going.append(run)
+    return going
 
 
 def run_platforms(extension, run_id, token):
