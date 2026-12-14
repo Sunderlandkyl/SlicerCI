@@ -197,7 +197,7 @@ builds its installers by calling `app-build.yml`:
 name: Build installers
 on:
   push:
-    branches: [main]
+  pull_request:
   workflow_dispatch:
     inputs:
       platforms:
@@ -211,14 +211,33 @@ jobs:
   build:
     uses: Slicer/SlicerCI/.github/workflows/app-build.yml@main
     permissions:
-      contents: write       # the prerequisites are stored on a release
-      id-token: write       # asked for by the jobs that attest what they
-      attestations: write   # publish; a called workflow cannot ask for more
+      contents: write       # the prerequisites and the installers are stored
+      id-token: write       # on releases, and the installers attested; a
+      attestations: write   # called workflow cannot ask for more
     secrets: inherit        # the macOS signing secrets, if any
     with:
       name: MyApp
       ci-ref: main          # the same ref as on the `uses:` line
+      publish: true
 ```
+
+As for an extension (`extension-build.yml`), what the calling workflow carries
+says when to build and what the build may do, and nothing of how:
+
+- **When to build.** It is started by every push, and `app-build.yml` decides:
+  a commit pushed to the default branch is built, or to one of `push-branches`;
+  a push to another branch, or of a tag, builds nothing, since its pull request
+  builds it. Pull requests and manual runs are built.
+- **What the build may do.** With `publish`, each platform publishes its
+  installer to the `publish-tag` release (`nightly`) of the repository as soon
+  as it is built, without waiting for the others, with
+  `manifest-<platform>.json`: the commit, Slicer version, Qt version and
+  checksum it was built from. The installer replaces the one of the previous
+  build, and is attested (`gh attestation verify`). A platform whose installer
+  on the release is of a later commit keeps it. A pull request is never
+  published.
+- **Another branch.** `source-ref` (and `source-repository`) build sources
+  that do not have the workflow, to try them; such a build is not published.
 
 `app-build.yml` calls `build-application.yml`, the workflow that builds
 Slicer's nightly, and passes on only what an application decides: its name, the
@@ -231,8 +250,8 @@ run of the calling workflow builds the platforms its own `platforms` input
 names, and rebuilds the prerequisites when its `rebuild-prerequisites` input is
 set: the caller does not have to pass them on.
 
-The installers are uploaded as the `package-<platform>` artifacts of the run;
-the calling workflow decides whether to attach them to a release.
+Without `publish`, the installers are only the `package-<platform>` artifacts
+of the run.
 
 The application builds its own prerequisites, the first time and whenever its
 top-level `CMakeLists.txt` or its `SuperBuild/` directory changes, and keeps

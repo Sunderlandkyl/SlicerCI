@@ -130,9 +130,18 @@ on:
         default: false
       publish-release:
         description: >-
-          Release each platform publishes what it built to (package, build
-          trees, manifest), as soon as it is built and without waiting for the
-          others; needs archive-build-trees. Empty: nothing is published.
+          Release each platform publishes what it built to (package,
+          manifest, and the build trees with archive-build-trees), as soon as
+          it is built and without waiting for the others. A platform whose
+          package on the release is of a later commit keeps it. Empty: nothing
+          is published.
+        type: string
+        default: ""
+      release-title:
+        description: >-
+          Title given to publish-release if it has to be created. Default:
+          prerequisites-release-title (Slicer's nightly keeps both on one
+          release)
         type: string
         default: ""
       publish-dispatch-event:
@@ -506,8 +515,10 @@ jobs:
           compression-level: 0
           if-no-files-found: error
 
+      # What the package was built from: published with it, and read by the
+      # builds against the build trees.
       - name: Write manifest
-        if: inputs.archive-build-trees
+        if: inputs.archive-build-trees || inputs.publish-release != ''
         shell: bash
         env:
           PACKAGE: ${{ steps.package.outputs.package }}
@@ -518,8 +529,10 @@ jobs:
           # The commit of the sources, which is not the one the workflow runs
           # for when they are those of another repository (source-repository).
           commit="$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)"
+          sha256="$( (sha256sum "$SLICER_OUTPUT_DIR/$PACKAGE" 2>/dev/null || shasum -a 256 "$SLICER_OUTPUT_DIR/$PACKAGE") | cut -d' ' -f1)"
           "$SLICER_CI" manifest "$SLICER_OUTPUT_DIR/manifest-${SLICER_PLATFORM}.json" \
             "qt_version=$SLICER_QT_VERSION" \
+            "package_sha256=$sha256" \
             "commit=$commit" \
             "source_repository=$SOURCE_REPOSITORY" \
             "run_id=$GITHUB_RUN_ID" \
@@ -570,13 +583,15 @@ jobs:
       # every build that follows this one. Before the step that fails the job
       # on test failures, which withhold nothing.
       - name: Publish
-        if: inputs.archive-build-trees && inputs.publish-release != ''
+        id: publish
+        if: inputs.publish-release != ''
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ inputs.publish-release }}
-          TITLE: ${{ inputs.prerequisites-release-title }}
+          TITLE: ${{ inputs.release-title || inputs.prerequisites-release-title }}
+          ARCHIVED: ${{ inputs.archive-build-trees }}
           PACKAGE: ${{ steps.package.outputs.package }}
           EVENT: ${{ inputs.publish-dispatch-event }}
           RELEASE_NOTES: ${{ inputs.release-notes }}
@@ -584,14 +599,34 @@ jobs:
           set -euo pipefail
           p="$SLICER_PLATFORM"
           out="$SLICER_OUTPUT_DIR"
+          # Keep what the release has of this platform when it was built from
+          # a later commit: a run that took longer than the one after it.
+          dir="$(mktemp -d)"
+          if gh release download "$TAG" -D "$dir" -p "manifest-$p.json" 2>/dev/null; then
+            ours="$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)"
+            theirs="$("$SLICER_CI" manifest-get "$dir/manifest-$p.json" commit || true)"
+            if [ -n "$theirs" ] && [ "$theirs" != "$ours" ] \
+               && git -C "$GITHUB_WORKSPACE" merge-base --is-ancestor "$ours" "$theirs" 2>/dev/null; then
+              echo "::notice::The release $TAG holds $p of a later commit ($theirs); not published."
+              echo "Not published: the release $TAG holds $p of a later commit." >> "$GITHUB_STEP_SUMMARY"
+              echo "published=false" >> "$GITHUB_OUTPUT"
+              rm -rf "$dir"
+              exit 0
+            fi
+          fi
+          rm -rf "$dir"
           # This platform's assets: its archives, and its package, whose name
           # carries the date (yesterday's has another name).
           stale="^(slicer-source-$p\.tar\.zst|slicer-build-$p\.tar\.zst|deps-$p\.tar\.zst)"
           suffix="$(sed -nE 's/.*(-(linux|macosx|win)-[A-Za-z0-9_]+\..*)$/\1/p' <<< "$PACKAGE")"
           [ -z "$suffix" ] || stale="$stale|$suffix\$"
+          files=("$out/$PACKAGE")
+          if [ "$ARCHIVED" = "true" ]; then
+            files+=("$out"/slicer-source-$p.tar.zst* "$out"/slicer-build-$p.tar.zst* "$out"/deps-$p.tar.zst*)
+          fi
           bash "$(dirname "$SLICER_CI")/publish-release.sh" "$TAG" "$TITLE" "$stale" \
-            "$out/manifest-$p.json" "$out/$PACKAGE" \
-            "$out"/slicer-source-$p.tar.zst* "$out"/slicer-build-$p.tar.zst* "$out"/deps-$p.tar.zst*
+            "$out/manifest-$p.json" "${files[@]}"
+          echo "published=true" >> "$GITHUB_OUTPUT"
           echo "Published $p to the release $TAG." >> "$GITHUB_STEP_SUMMARY"
           if [ -n "$EVENT" ]; then
             gh api "repos/$GH_REPO/dispatches" -f "event_type=$EVENT" \
@@ -604,7 +639,7 @@ jobs:
       # signing and does not affect whether an operating system will run it.
       # A failure to attest withholds nothing.
       - name: Attest the package
-        if: inputs.archive-build-trees && inputs.publish-release != ''
+        if: steps.publish.outputs.published == 'true'
         continue-on-error: true
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:

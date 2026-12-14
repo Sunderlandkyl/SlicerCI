@@ -13,7 +13,7 @@ name: Build a custom application
 #
 #   on:
 #     push:
-#       branches: [main]
+#     pull_request:
 #     workflow_dispatch:
 #       inputs:
 #         platforms:
@@ -27,17 +27,30 @@ name: Build a custom application
 #     build:
 #       uses: Slicer/SlicerCI/.github/workflows/app-build.yml@main
 #       permissions:
-#         contents: write       # the prerequisites are stored on a release
-#         id-token: write       # asked for by the jobs that attest what they
-#         attestations: write   # publish; a caller has to grant them
+#         contents: write       # the prerequisites and the installers are
+#         id-token: write       # stored on releases, and the installers
+#         attestations: write   # attested
 #       secrets: inherit        # the macOS signing secrets, if any
 #       with:
 #         name: MyApp
 #         ci-ref: main          # the ref of the `uses:` line
+#         publish: true
 #
-# The platforms and rebuild-prerequisites inputs of a manual run of the calling
-# workflow are read from its event, when it has them: the caller does not pass
-# them on.
+# When to build. The calling workflow is started by every push, and this one
+# decides: a commit pushed to the default branch of the repository is built,
+# or to one of push-branches; a push to another branch, or of a tag, builds
+# nothing, since its pull request builds it. Pull requests and manual runs are
+# built. The platforms and rebuild-prerequisites inputs of a manual run are
+# read from its event, when it has them: the caller does not pass them on.
+#
+# What the build may do. With publish, each platform publishes its installer to
+# the publish-tag release ("nightly") of the calling repository as soon as it
+# is built, without waiting for the others: the installer, replacing the one
+# of the previous build, and manifest-<platform>.json, which says what it was
+# built from (commit, Slicer version, Qt version, checksum). The installer is
+# attested ("gh attestation verify"). A platform whose installer on the
+# release is of a later commit keeps it. A pull request, and a build of
+# source-ref, are never published.
 #
 # The prerequisites (VTK, ITK, CTK, Python, ...) are built the first time and
 # whenever what describes them changes (the top-level CMakeLists.txt, the
@@ -45,7 +58,7 @@ name: Build a custom application
 # then kept on the "prerequisites" pre-release of the calling repository and
 # restored by every other run. An application never uses those of Slicer.
 #
-# The run produces these artifacts:
+# The run also produces these artifacts:
 #   package-<platform>        the installer
 #   logs-<platform>           the packaging log
 #   test-results-<platform>   the JUnit report and the CTest logs (run-tests)
@@ -64,6 +77,35 @@ on:
           own builds those instead.
         type: string
         default: "linux,macos,windows"
+      push-branches:
+        description: >-
+          Branches whose commits are built when they are pushed (comma
+          separated, without spaces; "*" for every branch). Default: the
+          default branch of the repository, so that the calling workflow does
+          not have to name it
+        type: string
+        default: ""
+      publish:
+        description: >-
+          Publish the installers to the release publish-tag of the calling
+          repository. A pull request is never published
+        type: boolean
+        default: false
+      publish-tag:
+        description: "Tag of the release the installers are published to"
+        type: string
+        default: "nightly"
+      source-ref:
+        description: >-
+          Branch, tag or commit to build instead of the one the workflow runs
+          for: to try a branch that does not have the workflow. Such a build is
+          not published
+        type: string
+        default: ""
+      source-repository:
+        description: "Repository of source-ref (default: this one), e.g. the one this is a fork of"
+        type: string
+        default: ""
       extra-cmake-options:
         description: >-
           Space separated -D options added to the configuration of the
@@ -124,6 +166,13 @@ permissions:
 jobs:
   build:
     name: Build
+    # A push is built when it is of the default branch, or of push-branches.
+    if: >-
+      ${{ github.event_name != 'push'
+          || (github.ref_type == 'branch'
+              && (inputs.push-branches == '*'
+                  || contains(format(',{0},', inputs.push-branches || github.event.repository.default_branch),
+                              format(',{0},', github.ref_name)))) }}
     uses: ./.github/workflows/build-application.yml
     permissions:
       contents: write
@@ -148,3 +197,14 @@ jobs:
       macos-signing-identity: ${{ inputs.macos-signing-identity }}
       ci-repository: ${{ inputs.ci-repository }}
       ci-ref: ${{ inputs.ci-ref }}
+      source-repository: ${{ inputs.source-repository }}
+      source-ref: ${{ inputs.source-ref }}
+      publish-release: >-
+        ${{ inputs.publish && github.event_name != 'pull_request' && inputs.source-ref == ''
+            && inputs.publish-tag || '' }}
+      release-title: ${{ inputs.name }} ${{ inputs.publish-tag }}
+      release-notes: >-
+        Installers of ${{ inputs.name }}, built and published by each platform
+        as soon as it is built (https://github.com/${{ inputs.ci-repository }}).
+        Each comes with manifest-<platform>.json, what it was built from, and an
+        attestation of its provenance (gh attestation verify).
