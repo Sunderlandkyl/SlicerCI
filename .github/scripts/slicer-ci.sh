@@ -886,7 +886,20 @@ cmd_install_system_packages() {
       ;;
     macos|macos-arm64)
       log "Install system packages"
-      brew install ninja zstd >/dev/null || brew upgrade ninja zstd || true
+      # Only what the runner lacks, and never an upgrade: Homebrew builds no
+      # packages for Intel macOS any more (since September 2026), so an
+      # install or upgrade there compiles from source (zstd: half an hour).
+      local missing=() tool
+      for tool in ninja zstd; do
+        command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
+      done
+      if [ ${#missing[@]} -gt 0 ]; then
+        info "installing: ${missing[*]}"
+        HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 \
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1 brew install "${missing[@]}" >/dev/null
+      else
+        info "ninja and zstd are already installed"
+      fi
       endlog
       ;;
     windows)

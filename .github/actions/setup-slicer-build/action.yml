@@ -290,6 +290,10 @@ runs:
       with:
         key: slicer-extension-${{ steps.env.outputs.platform }}
         max-size: 1G
+        # Homebrew builds no packages for Intel macOS any more (since
+        # September 2026): it compiled ccache with Python and LLVM from source,
+        # for hours. ccache's own build, checksummed by the action, instead.
+        install: ${{ runner.os == 'macOS' && runner.arch == 'X64' && 'binary' || 'detect' }}
 
     - name: Enable the compiler cache
       if: inputs.compiler-cache == 'true' && runner.os != 'Windows'
