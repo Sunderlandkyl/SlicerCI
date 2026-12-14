@@ -1,0 +1,143 @@
+name: Build a custom application
+
+# Builds the installers of a custom application based on Slicer: one whose
+# top-level CMakeLists.txt fetches the Slicer sources and adds them with
+# add_subdirectory, as in the SlicerCustomAppTemplate
+# (https://github.com/KitwareMedical/SlicerCustomAppTemplate).
+#
+# The repository of the application calls this workflow rather than
+# build-application.yml, which also serves Slicer's nightly and pull requests:
+# what it carries says when to build and what the build may do, and as little
+# as possible of how, so that it does not have to change when the workflows
+# here do.
+#
+#   on:
+#     push:
+#       branches: [main]
+#     workflow_dispatch:
+#       inputs:
+#         platforms:
+#           description: "Platforms to build (default: linux,macos,windows)"
+#         rebuild-prerequisites:
+#           description: "Rebuild the prerequisites"
+#           type: boolean
+#   permissions:
+#     contents: read
+#   jobs:
+#     build:
+#       uses: Slicer/SlicerCI/.github/workflows/app-build.yml@main
+#       permissions:
+#         contents: write       # the prerequisites are stored on a release
+#         id-token: write       # asked for by the jobs that attest what they
+#         attestations: write   # publish; a caller has to grant them
+#       secrets: inherit        # the macOS signing secrets, if any
+#       with:
+#         name: MyApp
+#         ci-ref: main          # the ref of the `uses:` line
+#
+# The platforms and rebuild-prerequisites inputs of a manual run of the calling
+# workflow are read from its event, when it has them: the caller does not pass
+# them on.
+#
+# The prerequisites (VTK, ITK, CTK, Python, ...) are built the first time and
+# whenever what describes them changes (the top-level CMakeLists.txt, the
+# SuperBuild directory, extra-cmake-options, qt-version, deps-key-version),
+# then kept on the "prerequisites" pre-release of the calling repository and
+# restored by every other run. An application never uses those of Slicer.
+#
+# The run produces these artifacts:
+#   package-<platform>        the installer
+#   logs-<platform>           the packaging log
+#   test-results-<platform>   the JUnit report and the CTest logs (run-tests)
+
+on:
+  workflow_call:
+    inputs:
+      name:
+        description: "Name of the application, shown for the jobs that build it"
+        type: string
+        required: true
+      platforms:
+        description: >-
+          Platforms to build (comma separated: linux,macos,macos-arm64,windows).
+          A manual run of the calling workflow given a platforms input of its
+          own builds those instead.
+        type: string
+        default: "linux,macos,windows"
+      extra-cmake-options:
+        description: >-
+          Space separated -D options added to the configuration of the
+          application. They are part of the key of the prerequisites.
+        type: string
+        default: ""
+      qt-version:
+        description: "Qt version of every platform but macos-arm64"
+        type: string
+        default: "5.15.2"
+      deps-key-version:
+        description: "Bump to rebuild the prerequisites of every platform, once"
+        type: string
+        default: "1"
+      run-tests:
+        description: >-
+          Run the tests of the build. Off by default: Slicer's own tests are
+          not meant to pass with the modules an application leaves out.
+        type: boolean
+        default: false
+      test-exclude:
+        description: "Regular expression of the tests not to run"
+        type: string
+        default: ""
+      macos-signing-identity:
+        description: "Developer ID the macOS bundle is signed with, when the signing secrets are given"
+        type: string
+        default: ""
+      ci-repository:
+        description: "Repository of this workflow (Slicer/SlicerCI, or a fork of it)"
+        type: string
+        default: "Slicer/SlicerCI"
+      ci-ref:
+        description: "Commit, branch or tag of ci-repository: the ref of the `uses:` line"
+        type: string
+        default: "main"
+    secrets:
+      MACOS_CERTIFICATE:
+        required: false
+      MACOS_CERTIFICATE_PASSWORD:
+        required: false
+      APPLE_API_KEY:
+        required: false
+      APPLE_API_KEY_ID:
+        required: false
+      APPLE_API_ISSUER_ID:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build
+    uses: ./.github/workflows/build-application.yml
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    secrets:
+      MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+      MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+      APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+      APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+      APPLE_API_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER_ID }}
+    with:
+      name: ${{ inputs.name }}
+      platforms: ${{ github.event.inputs.platforms || inputs.platforms }}
+      rebuild-prerequisites: ${{ github.event.inputs.rebuild-prerequisites == 'true' }}
+      extra-cmake-options: ${{ inputs.extra-cmake-options }}
+      qt-version: ${{ inputs.qt-version }}
+      deps-key-version: ${{ inputs.deps-key-version }}
+      run-tests: ${{ inputs.run-tests }}
+      test-exclude: ${{ inputs.test-exclude }}
+      macos-signing-identity: ${{ inputs.macos-signing-identity }}
+      ci-repository: ${{ inputs.ci-repository }}
+      ci-ref: ${{ inputs.ci-ref }}

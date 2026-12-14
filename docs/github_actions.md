@@ -23,8 +23,8 @@ repository of Slicer's sources, and so is everything they publish:
   pushes. It publishes nothing. It reads the prerequisites of the nightly
   (`prerequisites-repository`), which it cannot write to: a pull request that
   changes an external project builds its prerequisites for that run alone.
-- **An extension**, or **a custom application**, calls the reusable workflows
-  of Slicer/SlicerCI, and publishes to its own repository.
+- **An extension** calls `extension-build.yml`, and **a custom application**
+  `app-build.yml`, of Slicer/SlicerCI, and publishes to its own repository.
 
 A fork of Slicer/SlicerCI works the same way once its `SLICER_REPOSITORY` and
 `SLICER_REF` variables say which sources to build; what calls it then names the
@@ -32,12 +32,13 @@ fork (`ci-repository`, `slicer-repository`) instead of Slicer/SlicerCI.
 
 ## How the build is organized
 
-The work is shared between three workflow files:
+The work is shared between these workflow files:
 
 | File | Role |
 |---|---|
 | `build.yml` | Slicer's `Build` workflow: decides what to build, publishes the nightly release and starts the extension builds |
 | `build-application.yml` | Reusable: computes the prerequisites key, builds Slicer (or a custom application) and packages and tests it |
+| `app-build.yml` | Reusable, what a custom application calls: `build-application.yml` with the few inputs an application needs |
 | `build-prerequisites.yml` | Reusable, called by the previous one only when a platform lacks its prerequisites: the five stages described below |
 
 Since the stages are a workflow of their own, a run that reuses the
@@ -189,7 +190,7 @@ release, which is what extension repositories consume.
 A custom application based on Slicer, whose top-level `CMakeLists.txt` fetches
 the Slicer sources and adds them with `add_subdirectory` as in the
 [SlicerCustomAppTemplate](https://github.com/KitwareMedical/SlicerCustomAppTemplate),
-builds its installers by calling `build-application.yml`:
+builds its installers by calling `app-build.yml`:
 
 ```yaml
 name: Build installers
@@ -197,42 +198,56 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      platforms:
+        description: "Platforms to build (default: linux,macos,windows)"
+      rebuild-prerequisites:
+        description: "Rebuild the prerequisites"
+        type: boolean
 permissions:
   contents: read
 jobs:
   build:
-    uses: Slicer/SlicerCI/.github/workflows/build-application.yml@main
+    uses: Slicer/SlicerCI/.github/workflows/app-build.yml@main
     permissions:
       contents: write       # the prerequisites are stored on a release
-      id-token: write       # to attest the packages it publishes; a called
-      attestations: write   # workflow cannot ask for more than it is granted
+      id-token: write       # asked for by the jobs that attest what they
+      attestations: write   # publish; a called workflow cannot ask for more
+    secrets: inherit        # the macOS signing secrets, if any
     with:
       name: MyApp
-      ci-ref: main      # the same ref as on the `uses:` line
-      run-tests: false
-      extra-cmake-options: "-DBUILD_TESTING:BOOL=OFF"
+      ci-ref: main          # the same ref as on the `uses:` line
 ```
+
+`app-build.yml` calls `build-application.yml`, the workflow that builds
+Slicer's nightly, and passes on only what an application decides: its name, the
+platforms, `extra-cmake-options`, `qt-version`, `deps-key-version`, whether to
+run the tests (`run-tests`, off by default: Slicer's own tests are not meant to
+pass with the modules an application leaves out), and the macOS signing
+identity. The inputs that serve the nightly and Slicer's pull requests stay
+out of the caller's way, so that they can change without breaking it. A manual
+run of the calling workflow builds the platforms its own `platforms` input
+names, and rebuilds the prerequisites when its `rebuild-prerequisites` input is
+set: the caller does not have to pass them on.
 
 The installers are uploaded as the `package-<platform>` artifacts of the run;
 the calling workflow decides whether to attach them to a release.
 
 The application builds its own prerequisites, the first time and whenever its
 top-level `CMakeLists.txt` or its `SuperBuild/` directory changes, and keeps
-them on a `prerequisites` pre-release of its own repository
-(`prerequisites-release` changes the name). It never uses those of Slicer: its
-options and its Slicer revision differ. That file pins the Slicer revision, so
-pin it by commit: a branch name is not followed, and moving the branch does not
-rebuild the prerequisites (bump `deps-key-version` to force it).
+them on a `prerequisites` pre-release of its own repository. It never uses
+those of Slicer: its options and its Slicer revision differ. That file pins the
+Slicer revision, so pin it by commit: a branch name is not followed, and moving
+the branch does not rebuild the prerequisites (bump `deps-key-version` to force
+it).
 
 The stages need a Slicer revision whose `SuperBuild.cmake` defines the
 `Slicer-dependencies` target and writes `SlicerDependencies.txt`.
 
 `ci-ref` has to be given because the actions and scripts the workflow runs are
 checked out separately: the local actions of a called workflow resolve against
-the checkout of the calling repository. The other inputs, described in
-`build-application.yml`, select the platforms, the Qt version, the macOS signing
-identity (with the signing secrets passed by the caller) and whether to run the
-tests.
+the checkout of the calling repository. A fork of Slicer/SlicerCI is named by
+`ci-repository` as well.
 
 ## Building an extension against the latest nightly
 

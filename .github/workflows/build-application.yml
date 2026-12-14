@@ -5,22 +5,10 @@ name: Build a Slicer application
 # application itself, which is packaged and optionally tested.
 #
 # The Build workflow of this repository calls it for Slicer's nightly, Slicer
-# calls it for its pull requests, and so can the repository of a custom
-# application, the top-level project of which fetches the Slicer sources and
-# adds them with add_subdirectory (as in the SlicerCustomAppTemplate):
-#
-#   jobs:
-#     build:
-#       uses: Slicer/SlicerCI/.github/workflows/build-application.yml@main
-#       permissions:
-#         contents: write
-#         # To attest the packages it publishes (publish-release).
-#         id-token: write
-#         attestations: write
-#       with:
-#         name: MyApp
-#         ci-ref: main          # the same ref as on the `uses:` line
-#         run-tests: false
+# calls it for its pull requests, and a custom application, the top-level
+# project of which fetches the Slicer sources and adds them with
+# add_subdirectory (as in the SlicerCustomAppTemplate), calls it through
+# app-build.yml, which passes on only the inputs an application needs.
 #
 # The work is split in two phases so that it fits within the GitHub-hosted
 # runner limits (6 h per job) and so that the expensive part is done only when
