@@ -74,6 +74,12 @@ on:
         description: "Qt version of every platform but macos-arm64"
         type: string
         default: "5.15.2"
+      macos-arm64-qt-version:
+        description: >-
+          Qt version of the macos-arm64 platform, which cannot use Qt 5: Qt
+          provides no arm64 build of it
+        type: string
+        default: "6.11.2"
       deps-key-version:
         description: "Bump to rebuild the prerequisites of every platform, once"
         type: string
@@ -135,6 +141,7 @@ jobs:
       rebuild-prerequisites: ${{ github.event.inputs.rebuild-prerequisites == 'true' }}
       extra-cmake-options: ${{ inputs.extra-cmake-options }}
       qt-version: ${{ inputs.qt-version }}
+      macos-arm64-qt-version: ${{ inputs.macos-arm64-qt-version }}
       deps-key-version: ${{ inputs.deps-key-version }}
       run-tests: ${{ inputs.run-tests }}
       test-exclude: ${{ inputs.test-exclude }}
