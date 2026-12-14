@@ -110,7 +110,11 @@ jobs:
       # The Slicer sources that are built, and the commit of them.
       source-repository: ${{ steps.source.outputs.repository }}
       source-commit: ${{ steps.source.outputs.commit }}
-      platforms: ${{ steps.matrix.outputs.platforms }}
+      # The desktop platforms (build-application.yml), and whether the web
+      # runtime is built (build-web.yml).
+      desktop: ${{ steps.matrix.outputs.desktop }}
+      web: ${{ steps.matrix.outputs.web }}
+      release-notes: ${{ steps.matrix.outputs.release-notes }}
       run-tests: ${{ steps.matrix.outputs.run-tests }}
       publish: ${{ steps.matrix.outputs.publish }}
       force-deps: ${{ steps.matrix.outputs.force-deps }}
@@ -167,8 +171,13 @@ jobs:
             PLATFORMS="${SLICER_CI_PLATFORMS:-linux}"
           fi
           # The runner of each platform is chosen by build-application.yml.
-          echo "platforms=$PLATFORMS" >> "$GITHUB_OUTPUT"
-          echo "Platforms: $PLATFORMS"
+          desktop=""; web=false
+          for p in ${PLATFORMS//,/ }; do
+            if [ "$p" = "web" ]; then web=true; else desktop="${desktop:+$desktop,}$p"; fi
+          done
+          echo "desktop=$desktop" >> "$GITHUB_OUTPUT"
+          echo "web=$web" >> "$GITHUB_OUTPUT"
+          echo "Platforms: ${desktop:-none}, web: $web"
           run_tests="${{ github.event.inputs.run-tests || 'true' }}"
           echo "run-tests=$run_tests" >> "$GITHUB_OUTPUT"
           publish="${{ github.event.inputs.publish || 'false' }}"
@@ -184,6 +193,31 @@ jobs:
           # runtime alone leaves the desktop assets as they are.
           echo "publish=$publish" >> "$GITHUB_OUTPUT"
           echo "force-deps=${{ github.event.inputs.rebuild-prerequisites || 'false' }}" >> "$GITHUB_OUTPUT"
+          # The text the notes of the nightly release end with, written by
+          # each platform as it publishes (desktop and web).
+          {
+            echo "release-notes<<SLICER_CI_EOF"
+            sed "s|@REPOSITORY@|$GITHUB_REPOSITORY|g" <<'NOTES'
+          Nightly Slicer build trees and packages.
+
+          Extension repositories can build against this nightly with the
+          `@REPOSITORY@/.github/actions/setup-slicer-build` action.
+          See https://github.com/@REPOSITORY@/blob/main/docs/github_actions.md
+
+          `slicerweb-wheels.zip` is the WebAssembly runtime of SlicerWeb
+          (https://github.com/lassoan/SlicerWeb), the wheels.zip a SlicerWeb site
+          is built from; `slicerweb-build.tar.zst` is the build tree it comes
+          from, which web extensions are built against, and
+          `slicerweb-manifest.json` what it was built from.
+
+          `extensions-catalog.json` lists the extensions built against these
+          builds, by their own repositories, that are consistent with each other.
+
+          The `slicer-deps-<platform>-<key>` assets are the prebuilt
+          prerequisites that the Build workflow reuses between runs.
+          NOTES
+            echo "SLICER_CI_EOF"
+          } >> "$GITHUB_OUTPUT"
 
       # The scheduled run exists to keep the nightly release in step with
       # Slicer. When no commit has landed since the last one, there is nothing
@@ -234,7 +268,7 @@ jobs:
   build:
     name: Build
     needs: setup
-    if: needs.setup.outputs.skip != 'true'
+    if: needs.setup.outputs.skip != 'true' && needs.setup.outputs.desktop != ''
     uses: ./.github/workflows/build-application.yml
     permissions:
       # The prerequisites are stored on the nightly release.
@@ -247,13 +281,7 @@ jobs:
       name: Slicer
       source-repository: ${{ needs.setup.outputs.source-repository }}
       source-ref: ${{ needs.setup.outputs.source-commit }}
-      platforms: ${{ needs.setup.outputs.platforms }}
-      # The web runtime is built from the very same commit of Slicer. Until the
-      # change letting it override the Slicer revision is in SlicerWeb, the
-      # fork that has it is the default.
-      slicerweb-repository: ${{ vars.SLICERWEB_REPOSITORY || 'Sunderlandkyl/SlicerWeb' }}
-      slicerweb-ref: ${{ vars.SLICERWEB_REF || 'ci/slicer-actions' }}
-      web-slicer-from-checkout: true
+      platforms: ${{ needs.setup.outputs.desktop }}
       ci-repository: ${{ github.repository }}
       ci-ref: ${{ github.sha }}
       # Override with the SLICER_CI_QT_VERSION repository variable.
@@ -275,22 +303,38 @@ jobs:
       # extensions of a platform do not wait for the slowest platform.
       publish-release: ${{ needs.setup.outputs.publish == 'true' && 'nightly' || '' }}
       publish-dispatch-event: reconcile-extensions
-      release-notes: |
-        Nightly Slicer build trees and packages.
-
-        Extension repositories can build against this nightly with the
-        `${{ github.repository }}/.github/actions/setup-slicer-build` action.
-        See https://github.com/${{ github.repository }}/blob/main/docs/github_actions.md
-
-        `slicerweb-wheels.zip` is the WebAssembly runtime of SlicerWeb
-        (https://github.com/lassoan/SlicerWeb), the wheels.zip a SlicerWeb site
-        is built from; `slicerweb-build.tar.zst` is the build tree it comes
-        from, which web extensions are built against, and
-        `slicerweb-manifest.json` what it was built from.
-
-        `extensions-catalog.json` lists the extensions built against these
-        builds, by their own repositories, that are consistent with each other.
-
-        The `slicer-deps-<platform>-<key>` assets are the prebuilt
-        prerequisites that the Build workflow reuses between runs.
+      release-notes: ${{ needs.setup.outputs.release-notes }}
       macos-signing-identity: ${{ vars.MACOS_SIGNING_IDENTITY }}
+
+  #-----------------------------------------------------------------------------
+  # The web runtime of SlicerWeb, built from the same commit of Slicer, and
+  # published to the same release in the same way.
+  #-----------------------------------------------------------------------------
+  web:
+    name: Web
+    needs: setup
+    if: needs.setup.outputs.skip != 'true' && needs.setup.outputs.web == 'true'
+    uses: ./.github/workflows/build-web.yml
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    with:
+      name: Slicer
+      # Until the change letting it override the Slicer revision is in
+      # SlicerWeb, the fork that has it is the default.
+      slicerweb-repository: ${{ vars.SLICERWEB_REPOSITORY || 'Sunderlandkyl/SlicerWeb' }}
+      slicerweb-ref: ${{ vars.SLICERWEB_REF || 'ci/slicer-actions' }}
+      slicer-from-checkout: true
+      source-repository: ${{ needs.setup.outputs.source-repository }}
+      source-ref: ${{ needs.setup.outputs.source-commit }}
+      ci-repository: ${{ github.repository }}
+      ci-ref: ${{ github.sha }}
+      deps-key-version: "1"
+      rebuild-prerequisites: ${{ needs.setup.outputs.force-deps == 'true' }}
+      prerequisites-release: nightly
+      prerequisites-release-title: Slicer nightly
+      archive-build-tree: ${{ needs.setup.outputs.publish == 'true' }}
+      publish-release: ${{ needs.setup.outputs.publish == 'true' && 'nightly' || '' }}
+      publish-dispatch-event: reconcile-extensions
+      release-notes: ${{ needs.setup.outputs.release-notes }}

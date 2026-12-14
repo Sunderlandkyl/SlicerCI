@@ -37,7 +37,8 @@ The work is shared between these workflow files:
 | File | Role |
 |---|---|
 | `build.yml` | Slicer's `Build` workflow: decides what to build, publishes the nightly release and starts the extension builds |
-| `build-application.yml` | Reusable: computes the prerequisites key, builds Slicer (or a custom application) and packages and tests it |
+| `build-application.yml` | Reusable: computes the prerequisites key, builds Slicer (or a custom application) for the desktop platforms and packages and tests it |
+| `build-web.yml` | Reusable, called by `build.yml` alongside the previous one when `web` is among the platforms: the WebAssembly runtime of SlicerWeb, with prerequisites and a key of its own |
 | `app-build.yml` | Reusable, what a custom application calls: `build-application.yml` with the few inputs an application needs |
 | `build-prerequisites.yml` | Reusable, called by the previous one only when a platform lacks its prerequisites: the five stages described below |
 

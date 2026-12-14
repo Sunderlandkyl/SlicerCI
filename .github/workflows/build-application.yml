@@ -30,9 +30,9 @@ name: Build a Slicer application
 #   test-results-<platform>   the JUnit report and the CTest logs
 #   logs-<platform>           the packaging log
 #   build-<platform>          the build trees and their manifest (archive-build-trees)
-#   package-web, build-web, logs-web
-#                             the web runtime and its build tree, when web is
-#                             among the platforms (build-web.yml)
+#
+# The web runtime of SlicerWeb is not built here but by build-web.yml, which
+# the nightly calls alongside this workflow.
 
 on:
   workflow_call:
@@ -43,27 +43,11 @@ on:
         default: "Application"
       platforms:
         description: >-
-          Platforms to build (comma separated:
-          linux,macos,macos-arm64,windows,web). macos is the Intel build,
-          macos-arm64 the Apple silicon one. web builds the WebAssembly
-          runtime of SlicerWeb (build-web.yml).
+          Platforms to build (comma separated: linux,macos,macos-arm64,windows).
+          macos is the Intel build, macos-arm64 the Apple silicon one. The web
+          runtime is built by build-web.yml.
         type: string
         default: "linux,macos,windows"
-      slicerweb-repository:
-        description: "SlicerWeb repository the web platform is built with"
-        type: string
-        default: "lassoan/SlicerWeb"
-      slicerweb-ref:
-        description: "Commit, branch or tag of slicerweb-repository"
-        type: string
-        default: "main"
-      web-slicer-from-checkout:
-        description: >-
-          Build the web runtime from the Slicer commit that is checked out
-          (the calling repository, or source-repository) rather than the one
-          SlicerWeb pins (Slicer's own builds).
-        type: boolean
-        default: false
       source-repository:
         description: >-
           Repository of the sources to build, when they are not those of the
@@ -213,13 +197,6 @@ jobs:
       # their condition instead.
       matrix-todo: ${{ steps.key.outputs.matrix-todo }}
       todo-count: ${{ steps.key.outputs.todo-count }}
-      # The number of desktop platforms, and whether web is among the platforms.
-      desktop-count: ${{ steps.key.outputs.desktop-count }}
-      web: ${{ steps.key.outputs.web }}
-      # The key of the web prerequisites, and whether they are built already
-      # (build-web.yml is given both).
-      web-key: ${{ steps.key.outputs.web-key }}
-      web-cached: ${{ steps.key.outputs.web-cached }}
     steps:
       - name: Check out the sources
         uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
@@ -235,22 +212,11 @@ jobs:
           path: .slicer-ci
           sparse-checkout: .github
 
-      # What the key of the web prerequisites is computed from.
-      - name: Check out SlicerWeb
-        if: contains(inputs.platforms, 'web')
-        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
-        with:
-          repository: ${{ inputs.slicerweb-repository }}
-          ref: ${{ inputs.slicerweb-ref }}
-          path: .slicerweb
-
       - name: Compute keys
         id: key
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          SLICERWEB_DIR: ${{ github.workspace }}/.slicerweb
-          SLICERWEB_REPOSITORY: ${{ inputs.slicerweb-repository }}
           FORCE: ${{ inputs.rebuild-prerequisites }}
           PLATFORMS: ${{ inputs.platforms }}
           QT_VERSION: ${{ inputs.qt-version }}
@@ -265,7 +231,6 @@ jobs:
           assets="$(gh release view "$TAG" -R "$PREREQUISITES_REPOSITORY" --json assets \
                       --jq '.assets[].name' 2>/dev/null || true)"
           entries="[]"
-          web=false
           {
             echo "### Prerequisites"
             echo ""
@@ -281,10 +246,8 @@ jobs:
               macos)   runner="macos-15-intel" ;;
               macos-arm64) runner="macos-15"; qt="$QT_VERSION_MACOS_ARM64" ;;
               windows) runner="windows-2022" ;;
-              # Built by build-web.yml, which has prerequisites of its own:
-              # their key is computed after the loop.
-              web) web=true; continue ;;
-              *) echo "::warning::unknown platform '$platform'"; continue ;;
+              web) echo "::error::The web runtime is built by build-web.yml, not by this workflow"; exit 1 ;;
+              *) echo "::error::Unknown platform '$platform'"; exit 1 ;;
             esac
             key="slicer-deps-${platform}-$(
               SLICER_PLATFORM="$platform" \
@@ -301,25 +264,7 @@ jobs:
               '. + [{platform: $p, runner: $r, qt: $q, key: $k, cached: $c}]')"
             echo "| $platform | \`$key\` | $cached |" >> "$GITHUB_STEP_SUMMARY"
           done
-          # The web prerequisites are described by SlicerWeb, not by Slicer.
-          web_key=""; web_cached=false
-          if [ "$web" = "true" ]; then
-            web_key="slicer-deps-web-$(bash .slicer-ci/.github/scripts/slicerweb-ci.sh deps-key)"
-            if [ "$FORCE" != "true" ] && grep -qxF "$web_key.parts" <<< "$assets"; then
-              web_cached=true
-            fi
-            echo "| web | \`$web_key\` | $web_cached |" >> "$GITHUB_STEP_SUMMARY"
-            {
-              echo ""
-              echo "web: SlicerWeb \`$(git -C "$SLICERWEB_DIR" rev-parse --short HEAD)\` of $SLICERWEB_REPOSITORY"
-            } >> "$GITHUB_STEP_SUMMARY"
-          fi
-          echo "web-key=$web_key" >> "$GITHUB_OUTPUT"
-          echo "web-cached=$web_cached" >> "$GITHUB_OUTPUT"
-          desktop="$(echo "$entries" | jq 'length')"
-          [ "$desktop" -gt 0 ] || [ "$web" = "true" ] || { echo "::error::no known platform in '$PLATFORMS'"; exit 1; }
-          echo "desktop-count=$desktop" >> "$GITHUB_OUTPUT"
-          echo "web=$web" >> "$GITHUB_OUTPUT"
+          [ "$(echo "$entries" | jq 'length')" -gt 0 ] || { echo "::error::No platform in '$PLATFORMS'"; exit 1; }
           todo="$(echo "$entries" | jq -c 'map(select(.cached | not))')"
           count="$(echo "$todo" | jq 'length')"
           if [ "$count" -eq 0 ]; then
@@ -366,7 +311,6 @@ jobs:
     # were computed and the prerequisites did not fail.
     if: >-
       ${{ !cancelled() && needs.deps-key.result == 'success'
-          && needs.deps-key.outputs.desktop-count != '0'
           && (needs.prerequisites.result == 'success' || needs.prerequisites.result == 'skipped') }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 350
@@ -686,36 +630,3 @@ jobs:
           path: ${{ env.SLICER_OUTPUT_DIR }}/*.log
           retention-days: 5
           if-no-files-found: ignore
-
-  #-----------------------------------------------------------------------------
-  # The web runtime, when web is among the platforms.
-  #-----------------------------------------------------------------------------
-  web:
-    name: Web
-    needs: deps-key
-    if: needs.deps-key.outputs.web == 'true'
-    uses: ./.github/workflows/build-web.yml
-    permissions:
-      contents: write
-      id-token: write
-      attestations: write
-    with:
-      name: ${{ inputs.name }}
-      key: ${{ needs.deps-key.outputs.web-key }}
-      cached: ${{ needs.deps-key.outputs.web-cached == 'true' }}
-      slicerweb-repository: ${{ inputs.slicerweb-repository }}
-      slicerweb-ref: ${{ inputs.slicerweb-ref }}
-      slicer-from-checkout: ${{ inputs.web-slicer-from-checkout }}
-      source-repository: ${{ inputs.source-repository }}
-      source-ref: ${{ inputs.source-ref }}
-      prerequisites-repository: ${{ inputs.prerequisites-repository }}
-      archive-build-tree: ${{ inputs.archive-build-trees }}
-      publish-release: ${{ inputs.publish-release }}
-      publish-dispatch-event: ${{ inputs.publish-dispatch-event }}
-      release-notes: ${{ inputs.release-notes }}
-      ci-repository: ${{ inputs.ci-repository }}
-      ci-ref: ${{ inputs.ci-ref }}
-      deps-key-version: ${{ inputs.deps-key-version }}
-      rebuild-prerequisites: ${{ inputs.rebuild-prerequisites }}
-      prerequisites-release: ${{ inputs.prerequisites-release }}
-      prerequisites-release-title: ${{ inputs.prerequisites-release-title }}
