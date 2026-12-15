@@ -135,6 +135,12 @@ runs:
       with:
         cmake-version: ${{ inputs.cmake-version }}
 
+    # Remembered so the compiler cache step below cannot shadow it.
+    - name: Locate CMake
+      id: cmake-dir
+      shell: bash
+      run: echo "dir=$(dirname "$(command -v cmake)")" >> "$GITHUB_OUTPUT"
+
     - name: Restore the Slicer build
       shell: bash
       env:
@@ -294,6 +300,17 @@ runs:
         # September 2026): it compiled ccache with Python and LLVM from source,
         # for hours. ccache's own build, checksummed by the action, instead.
         install: ${{ runner.os == 'macOS' && runner.arch == 'X64' && 'binary' || 'detect' }}
+
+    # Its binary install puts /usr/local/bin first on PATH, and with it the
+    # runner's Homebrew CMake (4.x): every external project then reconfigured
+    # with another CMake, the whole superbuild was rebuilt, and projects
+    # requiring CMake < 3.5 failed. Put the CMake installed above back first.
+    - name: Keep the installed CMake first on PATH
+      if: inputs.compiler-cache == 'true' && runner.os == 'macOS' && runner.arch == 'X64'
+      shell: bash
+      env:
+        CMAKE_DIR: ${{ steps.cmake-dir.outputs.dir }}
+      run: echo "$CMAKE_DIR" >> "$GITHUB_PATH"
 
     - name: Enable the compiler cache
       if: inputs.compiler-cache == 'true' && runner.os != 'Windows'
